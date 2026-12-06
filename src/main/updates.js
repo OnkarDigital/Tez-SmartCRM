@@ -13,6 +13,10 @@ class Updates {
     autoUpdater.autoInstallOnAppQuit=false;
     autoUpdater.allowDowngrade=false;
     autoUpdater.setFeedURL({provider:'generic',url:origin+'/api/desktop/feed'});
+    autoUpdater.on('download-progress',p=>{
+      const pct=Math.round(p.percent||0);
+      this.state={...this.state,status:'downloading',progress:pct,message:`Downloading v${this.state.available||''} (${pct}%)…`};
+    });
     autoUpdater.on('error',e=>{this.state.status='error';this.state.message=e.message;});
   }
   async check() {
@@ -32,7 +36,7 @@ class Updates {
   async fetchRelease(prevReady = null) {
     if(!prevReady) {
       this.state.status='checking';
-      delete this.state.message;
+      this.state.message='Checking for updates…';
       this.file=null;
     }
     const get=async route=>{
@@ -49,7 +53,7 @@ class Updates {
     this.state.required=required;
     if(!info.running_version || info.running_version===app.getVersion()) {
       this.file=null;
-      this.state={status:'current',version:app.getVersion(),required};
+      this.state={status:'current',version:app.getVersion(),required,message:`You are on the latest version (v${app.getVersion()}).`};
       return this.state;
     }
     if(prevReady && info.running_version===prevReady.available) {
@@ -65,18 +69,19 @@ class Updates {
     const result=await autoUpdater.checkForUpdates();
     if(!result || !result.isUpdateAvailable){
       if(prevReady) return this.state;
-      this.state={status:'current',version:app.getVersion(),required};
+      this.state={status:'current',version:app.getVersion(),required,message:`You are on the latest version (v${app.getVersion()}).`};
       return this.state;
     }
     const match=result.updateInfo.files?.find(f=>f.url===installer.url && f.sha512===installer.sha512);
     if(result.updateInfo.version!==release.version || !match) throw Error('Release changed while checking. Check again.');
-    if(!prevReady) this.state.status='downloading';
+    if(!prevReady) this.state={...this.state,status:'downloading',available:release.version,progress:0,message:`Downloading v${release.version}…`};
     const files=await autoUpdater.downloadUpdate();
     const filename=files.find(f=>f.toLowerCase().endsWith('.exe'));
     if(!filename) throw Error('Downloaded installer is missing.');
     await this.verify(filename,installer.sha512);
+    autoUpdater.autoInstallOnAppQuit=true;
     this.file={filename,sha512:installer.sha512};
-    this.state={status:'ready',version:app.getVersion(),required,available:release.version};
+    this.state={status:'ready',version:app.getVersion(),required,available:release.version,downloaded:true,progress:100,message:`Update v${release.version} is ready! Restart to install.`};
     return this.state;
   }
   async verify(file,expected) {
