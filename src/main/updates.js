@@ -14,8 +14,10 @@ class Updates {
     autoUpdater.allowDowngrade=false;
     autoUpdater.setFeedURL({provider:'generic',url:origin+'/api/desktop/feed'});
     autoUpdater.on('download-progress',p=>{
-      const pct=Math.round(p.percent||0);
-      this.state={...this.state,status:'downloading',progress:pct,message:`Downloading v${this.state.available||''} (${pct}%)…`};
+      const mb=(Number(p.transferred||0)/1048576).toFixed(1);
+      const pct=p.total>5242880?Math.min(99,Math.round(p.percent||0)):null;
+      const detail=pct!==null?`${pct}% · ${mb} MB`:`${mb} MB`;
+      this.state={...this.state,status:'downloading',progress:pct??0,message:`Downloading v${this.state.available||''} (${detail})…`};
     });
     autoUpdater.on('error',e=>{this.state.status='error';this.state.message=e.message;});
   }
