@@ -563,6 +563,53 @@ async function handleAction(name, args = {}) {
           await runSync().catch(() => {});
           return out;
         }
+        case 'updateCustomer': {
+          const out = await api(`/api/mobile/smartcrm/customers/${Number(data.id)}/update`, { method: 'POST', body: data });
+          await runSync().catch(() => {});
+          return out;
+        }
+        case 'removeCustomer': {
+          const out = await api(`/api/mobile/smartcrm/customers/${Number(data.id)}/remove`, { method: 'POST', body: data });
+          await runSync().catch(() => {});
+          return out;
+        }
+        case 'setDueDate': {
+          const out = await api(`/api/mobile/smartcrm/customers/${Number(data.id)}/due-date`, { method: 'POST', body: data });
+          await runSync().catch(() => {});
+          return out;
+        }
+        case 'updateLedger': {
+          const out = await api(`/api/mobile/smartcrm/ledger/${Number(data.id)}/update`, { method: 'POST', body: data });
+          await runSync().catch(() => {});
+          return out;
+        }
+        case 'removeLedger': {
+          const out = await api(`/api/mobile/smartcrm/ledger/${Number(data.id)}/delete`, { method: 'POST' });
+          await runSync().catch(() => {});
+          return out;
+        }
+        case 'payLinkLedger': {
+          const out = await api(`/api/mobile/smartcrm/ledger/${Number(data.id)}/pay-link`, { method: 'POST', body: data });
+          await runSync().catch(() => {});
+          return out;
+        }
+        case 'tasks':
+          return await api('/api/mobile/smartcrm/tasks');
+        case 'addTask':
+          return await api('/api/mobile/smartcrm/tasks', { method: 'POST', body: data });
+        case 'doneTask':
+          return await api(`/api/mobile/smartcrm/tasks/${Number(data.id)}/done`, { method: 'POST' });
+        case 'reopenTask':
+          return await api(`/api/mobile/smartcrm/tasks/${Number(data.id)}/reopen`, { method: 'POST' });
+        case 'removeTask':
+          return await api(`/api/mobile/smartcrm/tasks/${Number(data.id)}/delete`, { method: 'POST' });
+        case 'openWa': {
+          const digits = String(data.phone || '').replace(/\D+/g, '');
+          if (!digits) throw Error('Valid phone number required.');
+          const text = String(data.text || '');
+          await shell.openExternal(`https://wa.me/${digits}?text=${encodeURIComponent(text)}`);
+          return { ok: true };
+        }
         default:
           throw Error(`Unknown online action: ${action}`);
       }
