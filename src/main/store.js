@@ -111,6 +111,21 @@ class ShopStore {
     return {customers:buckets.customer,ledger:buckets.ledger,invoices:buckets.invoice,items:buckets.item,billing:buckets.settings[0] || {},terms:buckets.terms,drafts,queue,pending:queue.length};
   }
   retry(id) { this.db.prepare("UPDATE outbox SET status='pending' WHERE id=? AND status!='accepted'").run(id); }
+  discard(id) {
+    const row = this.db.prepare('SELECT id,kind,status FROM outbox WHERE id=?').get(id);
+    if (!row) return;
+    if (row.status === 'accepted') throw Error('Accepted sync items cannot be discarded.');
+    if (row.kind === 'customer') {
+      const pending = this.db.prepare("SELECT id,body FROM outbox WHERE status IN ('pending','retryable','dependency_pending') AND id!=?").all(id);
+      for (const item of pending) {
+        const body = this.decode(item.body);
+        if (String(body?.payload?.contact_id) === String(id)) {
+          throw Error('Cannot discard customer while pending bills or ledger entries reference it.');
+        }
+      }
+    }
+    this.db.prepare("DELETE FROM outbox WHERE id=? AND status!='accepted'").run(id);
+  }
   canonical(id) {return this.db.prepare('SELECT server_id FROM aliases WHERE uuid=?').get(String(id))?.server_id ?? id;}
   close() {this.db.close();}
 }

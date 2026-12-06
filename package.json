@@ -1,7 +1,7 @@
 {
   "name": "tez-smartcrm",
   "productName": "Tez SmartCRM",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Offline billing and customer ledgers for TezGateway merchants",
   "author": "TezINDIA",
   "private": true,
@@ -33,7 +33,7 @@
       "shortcutName": "Tez SmartCRM",
       "deleteAppDataOnUninstall": false,
       "include": "build/installer.nsh",
-      "appPackageUrl": "https://github.com/OnkarDigital/Tez-SmartCRM/releases/download/v1.0.1/tez-smartcrm-1.0.1-x64.nsis.7z"
+      "appPackageUrl": "https://github.com/OnkarDigital/Tez-SmartCRM/releases/download/v1.0.2/tez-smartcrm-1.0.2-x64.nsis.7z"
     },
     "publish": [{"provider": "generic", "url": "https://tezgateway.com/api/desktop/feed"}]
   }

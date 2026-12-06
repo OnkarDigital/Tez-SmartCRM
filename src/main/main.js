@@ -280,11 +280,62 @@ function buildReceiptHtml(inv, billing, paper) {
     .tot { margin-top:8px; text-align:right; font-weight:700; }
   </style></head><body>
     <h2>${String(billing?.business_name || 'Tez SmartCRM').replace(/[<>&]/g, '')}</h2>
-    <p>Bill #${String(inv.invoice_number || '').replace(/[<>&]/g, '')} · ${String(inv.invoice_date || '').slice(0, 10)}</p>
+    <p>${inv.invoice_type === 'purchase' ? 'Purchase Bill' : 'Sale Invoice'} #${String(inv.invoice_number || '').replace(/[<>&]/g, '')} · ${String(inv.invoice_date || '').slice(0, 10)}</p>
     <table><thead><tr><th>Item</th><th style="text-align:right">Qty</th><th style="text-align:right">Rate</th><th style="text-align:right">Amt</th></tr></thead>
     <tbody>${items}</tbody></table>
     <div class="tot">Total: ₹${Number(inv.grand_total ?? inv.total_amount ?? 0).toFixed(2)}</div>
     <div class="tot" style="font-weight:400">Paid: ₹${Number(inv.paid_amount || 0).toFixed(2)} · Due: ₹${Number(inv.due_amount || 0).toFixed(2)}</div>
+  </body></html>`;
+}
+
+function buildStatementHtml(customer = {}, entries = [], billing = {}) {
+  const esc = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  let credit = 0;
+  let debit = 0;
+  const rows = (entries || []).map((e) => {
+    const amt = Number(e.amount || 0);
+    const isCredit = String(e.type || '').toLowerCase() === 'credit';
+    if (isCredit) credit += amt;
+    else debit += amt;
+    const date = String(e.entry_date || e.created_at || '').slice(0, 10);
+    const note = e.note || e.description || e.payment_mode || '';
+    return `<tr>
+      <td>${esc(date)}</td>
+      <td>${isCredit ? 'Credit (You Got)' : 'Debit (You Gave)'}</td>
+      <td>${esc(note)}</td>
+      <td style="text-align:right">${isCredit ? `₹${amt.toFixed(2)}` : '-'}</td>
+      <td style="text-align:right">${!isCredit ? `₹${amt.toFixed(2)}` : '-'}</td>
+    </tr>`;
+  }).join('');
+  const net = credit - debit;
+
+  return `<!doctype html><html><head><meta charset="utf-8"><style>
+    @page { margin: 14mm; }
+    body { font-family: system-ui, -apple-system, sans-serif; font-size: 12px; color: #111; margin: 0; }
+    .hdr { border-bottom: 2px solid #222; padding-bottom: 8px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: flex-end; }
+    .hdr h2 { margin: 0; font-size: 18px; }
+    .meta { margin-bottom: 12px; font-size: 12px; line-height: 1.5; }
+    table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+    th, td { padding: 6px 4px; border-bottom: 1px solid #ddd; text-align: left; }
+    th { background: #f5f5f5; font-weight: 600; }
+    .sum { margin-top: 14px; text-align: right; font-size: 13px; line-height: 1.6; }
+  </style></head><body>
+    <div class="hdr">
+      <div><h2>${esc(billing?.business_name || 'Tez SmartCRM')}</h2><div>Khata Customer Statement</div></div>
+      <div>Printed: ${esc(new Date().toISOString().slice(0, 10))}</div>
+    </div>
+    <div class="meta">
+      <div><strong>Customer:</strong> ${esc(customer.name || 'Customer')}</div>
+      ${customer.mobile ? `<div><strong>Mobile:</strong> ${esc(customer.mobile)}</div>` : ''}
+    </div>
+    <table>
+      <thead><tr><th>Date</th><th>Type</th><th>Note</th><th style="text-align:right">Credit</th><th style="text-align:right">Debit</th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="5" style="text-align:center;color:#666">No ledger entries</td></tr>'}</tbody>
+    </table>
+    <div class="sum">
+      <div>Total Credit: ₹${credit.toFixed(2)} · Total Debit: ₹${debit.toFixed(2)}</div>
+      <div><strong>Net Balance: ₹${Math.abs(net).toFixed(2)} (${net >= 0 ? 'Advance / Credit' : 'Due'})</strong></div>
+    </div>
   </body></html>`;
 }
 
@@ -395,6 +446,26 @@ async function handleAction(name, args = {}) {
       if (net.isOnline()) await runSync();
       return { ok: true };
 
+    case 'discard':
+      if (!shop) throw Error('Sign in first.');
+      shop.discard(args.id);
+      return { ok: true };
+
+    case 'listBackups': {
+      const vault = readVault();
+      if (!vault.user) throw Error('Sign in first.');
+      const dir = path.join(backupsDir(), String(vault.user.id));
+      if (!fs.existsSync(dir)) return [];
+      return fs.readdirSync(dir)
+        .filter((f) => /^daily-.*\.tezbackup$/.test(f))
+        .sort((a, b) => b.localeCompare(a))
+        .map((filename) => {
+          const stat = fs.statSync(path.join(dir, filename));
+          const date = filename.replace(/^daily-/, '').replace(/\.tezbackup$/, '');
+          return { filename, date, size: stat.size };
+        });
+    }
+
     case 'settings': {
       if (!shop) throw Error('Sign in first.');
       const current = shop.meta('settings', {});
@@ -414,10 +485,16 @@ async function handleAction(name, args = {}) {
     case 'print': {
       if (!shop) throw Error('Sign in first.');
       const proj = shop.projection();
-      const inv = proj.invoices.find((x) => String(x.id) === String(args.id) || String(x.local_uuid) === String(args.id));
-      if (!inv) throw Error('Invoice not found.');
+      let html;
+      if (args.kind === 'statement') {
+        html = buildStatementHtml(args.customer || {}, args.entries || [], proj.billing);
+      } else {
+        const inv = proj.invoices.find((x) => String(x.id) === String(args.id) || String(x.local_uuid) === String(args.id));
+        if (!inv) throw Error('Invoice not found.');
+        html = buildReceiptHtml(inv, proj.billing, args.paper || '80mm');
+      }
       const printWin = new BrowserWindow({ show: false, webPreferences: { sandbox: true } });
-      await printWin.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(buildReceiptHtml(inv, proj.billing, args.paper || '80mm')));
+      await printWin.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
       await new Promise((resolve, reject) => {
         printWin.webContents.print({ silent: Boolean(args.printer), deviceName: args.printer || undefined, printBackground: true }, (ok, reason) => {
           printWin.close();
@@ -443,17 +520,33 @@ async function handleAction(name, args = {}) {
     case 'restore': {
       const vault = readVault();
       if (!vault.user) throw Error('Sign in first.');
-      const res = await dialog.showOpenDialog(mainWindow, {
-        title: 'Restore Encrypted SmartCRM Backup',
-        properties: ['openFile'],
-        filters: [{ name: 'SmartCRM Backup', extensions: ['tezbackup'] }],
-      });
-      if (res.canceled || !res.filePaths?.[0]) return { canceled: true };
-      const key = Buffer.from(String(args.recoveryKey || '').trim(), 'base64');
-      if (key.length !== 32) throw Error('Enter a valid recovery key.');
+      let filePath;
+      if (args.filename) {
+        const dir = path.resolve(backupsDir(), String(vault.user.id));
+        const base = path.basename(String(args.filename));
+        if (!base || base !== String(args.filename) || !base.endsWith('.tezbackup')) {
+          throw Error('Invalid backup filename.');
+        }
+        filePath = path.resolve(dir, base);
+        if (!filePath.startsWith(dir + path.sep) || !fs.existsSync(filePath)) {
+          throw Error('Backup file not found.');
+        }
+      } else {
+        const res = await dialog.showOpenDialog(mainWindow, {
+          title: 'Restore Encrypted SmartCRM Backup',
+          properties: ['openFile'],
+          filters: [{ name: 'SmartCRM Backup', extensions: ['tezbackup'] }],
+        });
+        if (res.canceled || !res.filePaths?.[0]) return { canceled: true };
+        filePath = res.filePaths[0];
+      }
+      const key = args.useCurrentKey
+        ? recoveryKey
+        : Buffer.from(String(args.recoveryKey || '').trim(), 'base64');
+      if (!key || key.length !== 32) throw Error('Enter a valid recovery key.');
       const target = shopPath(vault.user.id);
       const stage = target + '.restore';
-      const info = backup.readSnapshot(res.filePaths[0], key, String(vault.user.id), stage);
+      const info = backup.readSnapshot(filePath, key, String(vault.user.id), stage);
       if (shop) { try { shop.close(); } catch {} shop = null; }
       for (const suffix of ['-wal', '-shm']) {
         fs.rmSync(target + suffix, { force: true });
@@ -513,6 +606,11 @@ async function handleAction(name, args = {}) {
         }
         case 'payment': {
           const out = await api(`/api/mobile/smartcrm/invoices/${Number(data.id)}/payment`, { method: 'POST', body: data });
+          await runSync().catch(() => {});
+          return out;
+        }
+        case 'deleteInvoice': {
+          const out = await api(`/api/mobile/smartcrm/invoices/${Number(data.id)}/delete`, { method: 'POST' });
           await runSync().catch(() => {});
           return out;
         }

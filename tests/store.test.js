@@ -33,3 +33,22 @@ test('pending contact, ledger and cart survive a restart and portable restore',(
     assert.ok(!fs.readFileSync(file).includes(Buffer.from('Test party')));
   } finally {store?.close();fs.rmSync(dir,{recursive:true,force:true});}
 });
+
+test('discard removes non-accepted outbox items and guards referenced customers and accepted items',()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'tezcrm-discard-'));
+  const key=crypto.randomBytes(32), db=path.join(dir,'shop.db');
+  let store;
+  try {
+    store=new ShopStore(db,key,17);
+    const contact=store.create('customer',{name:'Guard party',mobile:'9888888888'});
+    const ledger=store.create('ledger',{contact_id:contact.id,amount:250,type:'credit',entry_date:'2026-12-06'});
+    assert.throws(()=>store.discard(contact.id),/Cannot discard customer/);
+    store.discard(ledger.id);
+    assert.equal(store.queue().length,1);
+    store.discard(contact.id);
+    assert.equal(store.queue().length,0);
+    const accepted=store.create('customer',{name:'Synced party',mobile:'9777777777'});
+    store.acknowledge([{uuid:accepted.id,status:'accepted',id:55}]);
+    assert.throws(()=>store.discard(accepted.id),/Accepted sync items/);
+  } finally {store?.close();fs.rmSync(dir,{recursive:true,force:true});}
+});
