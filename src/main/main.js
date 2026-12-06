@@ -25,15 +25,16 @@ const backupsDir = () => path.join(userDir(), 'backups');
 const shopPath = (userId) => path.join(userDir(), 'shops', `${userId}.sqlite`);
 
 function readVault() {
-  if (!fs.existsSync(vaultPath())) return {};
+  const file = vaultPath();
+  if (!fs.existsSync(file)) return {};
   try {
-    const raw = fs.readFileSync(vaultPath());
-    if (safeStorage.isEncryptionAvailable()) {
-      return JSON.parse(safeStorage.decryptString(raw));
-    }
-    return JSON.parse(raw.toString('utf8'));
-  } catch {
-    return {};
+    const raw = fs.readFileSync(file);
+    const text = safeStorage.isEncryptionAvailable()
+      ? safeStorage.decryptString(raw)
+      : raw.toString('utf8');
+    return JSON.parse(text);
+  } catch (err) {
+    throw Error(`Unable to read vault.json (${err?.message || 'decryption or parse failed'}).`);
   }
 }
 
@@ -82,13 +83,12 @@ function verifyPin(pin, stored) {
   return candidate.length === expected.length && crypto.timingSafeEqual(candidate, expected);
 }
 
-function openShopForUser(user) {
+function openShopForUser(user, overrideKeys = null) {
   if (shop) {
     try { shop.close(); } catch {}
     shop = null;
   }
-  const vault = readVault();
-  const keys = ensureKeys(vault, String(user.id));
+  const keys = overrideKeys || ensureKeys(readVault(), String(user.id));
   dbKey = keys.db;
   recoveryKey = keys.recovery;
   fs.mkdirSync(path.dirname(shopPath(user.id)), { recursive: true });
@@ -129,11 +129,32 @@ async function api(route, { method = 'GET', body = null, token = null, deviceId 
 
 function checkGracePeriod() {
   if (!shop) return;
+  const entitlement = shop.meta('entitlement');
+  if (!entitlement) {
+    throw Error('Plan entitlement not verified. Connect to the internet and sync to verify your plan.');
+  }
+  if (!entitlement.offline_until) {
+    throw Error('Offline grace period expired or plan inactive. Connect to the internet and sync to verify your plan.');
+  }
+  const offlineUntilMs = new Date(entitlement.offline_until).getTime();
+  if (Number.isNaN(offlineUntilMs) || Date.now() > offlineUntilMs) {
+    throw Error('Offline grace period expired. Connect to the internet and sync to verify your plan.');
+  }
+  if (entitlement.expiry) {
+    const expiryStr = String(entitlement.expiry);
+    const expiryMs = /^\d{4}-\d{2}-\d{2}$/.test(expiryStr)
+      ? new Date(`${expiryStr}T23:59:59.999Z`).getTime()
+      : new Date(expiryStr).getTime();
+    if (!Number.isNaN(expiryMs) && Date.now() > expiryMs) {
+      throw Error('Your SmartCRM plan has expired. Renew and sync to continue.');
+    }
+  }
   const lastSync = shop.meta('lastSync');
-  if (!lastSync) return;
-  const ageDays = (Date.now() - new Date(lastSync).getTime()) / (1000 * 60 * 60 * 24);
-  if (ageDays > GRACE_DAYS && !net.isOnline()) {
-    throw Error('Offline grace period (7 days) expired. Connect to the internet to verify your plan.');
+  if (lastSync) {
+    const ageDays = (Date.now() - new Date(lastSync).getTime()) / (1000 * 60 * 60 * 24);
+    if (ageDays > GRACE_DAYS) {
+      throw Error('Offline grace period (7 days) expired. Connect to the internet and sync to verify your plan.');
+    }
   }
 }
 
@@ -143,9 +164,13 @@ async function runSync() {
   if (!vault.token) return { skipped: true };
   syncing = true;
   try {
-    while (true) {
-      const ops = shop.operations();
+    const attempted = new Set();
+    let batches = 0;
+    while (batches < 10) {
+      const ops = shop.operations().filter((op) => !attempted.has(op.uuid));
       if (!ops.length) break;
+      batches++;
+      for (const op of ops) attempted.add(op.uuid);
       const res = await api('/api/mobile/smartcrm/sync/push', { method: 'POST', body: { operations: ops } });
       const results = res.results || res.data?.results || [];
       shop.acknowledge(results);
@@ -191,11 +216,35 @@ function currentState() {
       pending: 0,
     };
   }
-  const proj = shop.projection();
   const settings = shop.meta('settings', {});
   const safeSettings = { ...settings };
   delete safeSettings.pinHash;
   safeSettings.hasPin = Boolean(settings.pinHash);
+
+  if (locked) {
+    return {
+      user,
+      locked: true,
+      online: net.isOnline(),
+      device: { id: vault.deviceId, name: os.hostname() },
+      entitlement: shop.meta('entitlement', null),
+      lastSync: shop.meta('lastSync', null),
+      backup: shop.meta('backup', null),
+      update: updates?.state || { status: 'idle', version: app.getVersion() },
+      settings: safeSettings,
+      billing: {},
+      terms: [],
+      customers: [],
+      items: [],
+      invoices: [],
+      ledger: [],
+      drafts: [],
+      queue: [],
+      pending: 0,
+    };
+  }
+
+  const proj = shop.projection();
 
   return {
     ...proj,
@@ -239,7 +288,12 @@ function buildReceiptHtml(inv, billing, paper) {
   </body></html>`;
 }
 
+const ALLOWED_WHEN_LOCKED = new Set(['state', 'unlock', 'logout', 'checkUpdate', 'installUpdate']);
+
 async function handleAction(name, args = {}) {
+  if (locked && !ALLOWED_WHEN_LOCKED.has(name)) {
+    throw Error('Unlock SmartCRM first.');
+  }
   switch (name) {
     case 'state':
       return currentState();
@@ -268,16 +322,20 @@ async function handleAction(name, args = {}) {
       const user = res.user || res.data?.user;
       if (!token || !user) throw Error('Invalid login response from server.');
 
-      await api('/api/mobile/smartcrm/desktop/register', {
+      const reg = await api('/api/mobile/smartcrm/desktop/register', {
         method: 'POST',
         token,
         deviceId,
         body: { device_id: deviceId, device_name: os.hostname(), app_version: app.getVersion() },
       });
+      const entitlement = reg.data || reg;
 
       const nextVault = { ...vault, token, user, deviceId };
       writeVault(nextVault);
       openShopForUser(user);
+      if (entitlement && (entitlement.offline_until || entitlement.merchant_id)) {
+        shop.setMeta('entitlement', entitlement);
+      }
       locked = false;
       await runSync().catch(() => {});
       return currentState();
@@ -393,14 +451,19 @@ async function handleAction(name, args = {}) {
       if (res.canceled || !res.filePaths?.[0]) return { canceled: true };
       const key = Buffer.from(String(args.recoveryKey || '').trim(), 'base64');
       if (key.length !== 32) throw Error('Enter a valid recovery key.');
-      const stage = shopPath(vault.user.id) + '.restore';
+      const target = shopPath(vault.user.id);
+      const stage = target + '.restore';
       const info = backup.readSnapshot(res.filePaths[0], key, String(vault.user.id), stage);
       if (shop) { try { shop.close(); } catch {} shop = null; }
-      fs.renameSync(stage, shopPath(vault.user.id));
+      for (const suffix of ['-wal', '-shm']) {
+        fs.rmSync(target + suffix, { force: true });
+        fs.rmSync(stage + suffix, { force: true });
+      }
+      fs.renameSync(stage, target);
+      openShopForUser(vault.user, { db: info.dbKey, recovery: key });
       vault.keys = vault.keys || {};
       vault.keys[String(vault.user.id)] = { db: info.dbKey.toString('base64'), recovery: key.toString('base64') };
       writeVault(vault);
-      openShopForUser(vault.user);
       locked = false;
       return { ok: true, count: info.count };
     }
@@ -433,10 +496,31 @@ async function handleAction(name, args = {}) {
           return await api(`/api/mobile/smartcrm/customers/${Number(data.id)}/remind/preview`);
         case 'remind':
           return await api(`/api/mobile/smartcrm/customers/${Number(data.id)}/remind`, { method: 'POST' });
-        case 'addItem':
-          return await api('/api/mobile/smartcrm/items', { method: 'POST', body: data });
-        case 'payment':
-          return await api(`/api/mobile/smartcrm/invoices/${Number(data.id)}/payment`, { method: 'POST', body: data });
+        case 'addItem': {
+          const out = await api('/api/mobile/smartcrm/items', { method: 'POST', body: data });
+          await runSync().catch(() => {});
+          return out;
+        }
+        case 'updateItem': {
+          const out = await api(`/api/mobile/smartcrm/items/${Number(data.id)}`, { method: 'POST', body: data });
+          await runSync().catch(() => {});
+          return out;
+        }
+        case 'removeItem': {
+          const out = await api(`/api/mobile/smartcrm/items/${Number(data.id)}/remove`, { method: 'POST', body: data });
+          await runSync().catch(() => {});
+          return out;
+        }
+        case 'payment': {
+          const out = await api(`/api/mobile/smartcrm/invoices/${Number(data.id)}/payment`, { method: 'POST', body: data });
+          await runSync().catch(() => {});
+          return out;
+        }
+        case 'saveInvoiceSettings': {
+          const out = await api('/api/mobile/smartcrm/invoice-settings', { method: 'POST', body: data });
+          await runSync().catch(() => {});
+          return out;
+        }
         default:
           throw Error(`Unknown online action: ${action}`);
       }
