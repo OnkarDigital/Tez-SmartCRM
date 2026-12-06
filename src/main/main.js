@@ -251,7 +251,7 @@ async function handleAction(name, args = {}) {
       if (args.otp && args.challenge_id) {
         res = await api('/api/mobile/login/verify-otp', {
           method: 'POST',
-          body: { mobile: args.login, challenge_id: args.challenge_id, otp: args.otp },
+          body: { pre_auth_token: args.challenge_id, otp: args.otp },
           deviceId,
         });
       } else {
@@ -261,8 +261,8 @@ async function handleAction(name, args = {}) {
           deviceId,
         });
       }
-      if (res.otp_required) {
-        return { otp_required: true, challenge_id: res.challenge_id };
+      if (res.requires_otp || res.otp_required) {
+        return { otp_required: true, challenge_id: res.pre_auth_token || res.challenge_id };
       }
       const token = res.token || res.data?.token;
       const user = res.user || res.data?.user;
