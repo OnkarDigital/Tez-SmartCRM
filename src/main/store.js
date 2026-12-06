@@ -104,7 +104,7 @@ class ShopStore {
       const p=r.payload;
       if (!buckets[r.kind] || buckets[r.kind].some(v=>String(v.id)===r.server_id)) continue;
       const visible={...p,id:r.server_id ?? r.id,created_at:r.created_at,local_uuid:r.id,sync_status:r.status,provisional:r.status!=='accepted'};
-      if (r.kind==='invoice') Object.assign(visible,{invoice_number:r.receipt?.invoice_number || 'PC-'+r.id.slice(0,8).toUpperCase(),grand_total:Number(p.expected_total),due_amount:Math.max(0,Number(p.expected_total)-Number(p.paid_amount||0))});
+      if (r.kind==='invoice') Object.assign(visible,{invoice_number:r.receipt?.invoice_number || 'PC-'+r.id.slice(0,8).toUpperCase(),total_amount:Number(p.expected_total),grand_total:Number(p.expected_total),due_amount:Math.max(0,Number(p.expected_total)-Number(p.paid_amount||0))});
       buckets[r.kind].push(visible);
     }
     const drafts=this.db.prepare('SELECT * FROM drafts').all().map(r=>({id:r.id,data:this.decode(r.body)}));

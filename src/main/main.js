@@ -6,6 +6,7 @@ const path = require('node:path');
 const { ShopStore } = require('./store');
 const backup = require('./backup');
 const { Updates } = require('./updates');
+const { buildReceiptHtml, buildStatementHtml } = require('./receipt');
 
 const ORIGIN = process.env.TEZ_ORIGIN || 'https://tezgateway.com';
 const GRACE_DAYS = 7;
@@ -260,85 +261,6 @@ function currentState() {
   };
 }
 
-function buildReceiptHtml(inv, billing, paper) {
-  const width = paper === '58mm' ? '54mm' : paper === '80mm' ? '76mm' : '190mm';
-  const items = (inv.items || []).map((l) => `
-    <tr>
-      <td>${String(l.item_name || l.name || '').replace(/[<>&]/g, '')}</td>
-      <td style="text-align:right">${Number(l.quantity || 0)}</td>
-      <td style="text-align:right">${Number(l.price || 0).toFixed(2)}</td>
-      <td style="text-align:right">${Number(l.total || (l.quantity * l.price) || 0).toFixed(2)}</td>
-    </tr>
-  `).join('');
-
-  return `<!doctype html><html><head><meta charset="utf-8"><style>
-    @page { margin: ${paper === 'A4' ? '12mm' : '2mm'}; }
-    body { font-family: ${paper === 'A4' ? 'system-ui,sans-serif' : 'monospace'}; width:${width}; font-size:${paper === '58mm' ? '11px' : '12px'}; margin:0; color:#111; }
-    h2,p { margin:2px 0; text-align:center; }
-    table { width:100%; border-collapse:collapse; margin-top:8px; }
-    th,td { padding:3px 0; border-bottom:1px dashed #999; font-size:inherit; text-align:left; }
-    .tot { margin-top:8px; text-align:right; font-weight:700; }
-  </style></head><body>
-    <h2>${String(billing?.business_name || 'Tez SmartCRM').replace(/[<>&]/g, '')}</h2>
-    <p>${inv.invoice_type === 'purchase' ? 'Purchase Bill' : 'Sale Invoice'} #${String(inv.invoice_number || '').replace(/[<>&]/g, '')} · ${String(inv.invoice_date || '').slice(0, 10)}</p>
-    <table><thead><tr><th>Item</th><th style="text-align:right">Qty</th><th style="text-align:right">Rate</th><th style="text-align:right">Amt</th></tr></thead>
-    <tbody>${items}</tbody></table>
-    <div class="tot">Total: ₹${Number(inv.grand_total ?? inv.total_amount ?? 0).toFixed(2)}</div>
-    <div class="tot" style="font-weight:400">Paid: ₹${Number(inv.paid_amount || 0).toFixed(2)} · Due: ₹${Number(inv.due_amount || 0).toFixed(2)}</div>
-  </body></html>`;
-}
-
-function buildStatementHtml(customer = {}, entries = [], billing = {}) {
-  const esc = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  let credit = 0;
-  let debit = 0;
-  const rows = (entries || []).map((e) => {
-    const amt = Number(e.amount || 0);
-    const isCredit = String(e.type || '').toLowerCase() === 'credit';
-    if (isCredit) credit += amt;
-    else debit += amt;
-    const date = String(e.entry_date || e.created_at || '').slice(0, 10);
-    const note = e.note || e.description || e.payment_mode || '';
-    return `<tr>
-      <td>${esc(date)}</td>
-      <td>${isCredit ? 'Credit (You Got)' : 'Debit (You Gave)'}</td>
-      <td>${esc(note)}</td>
-      <td style="text-align:right">${isCredit ? `₹${amt.toFixed(2)}` : '-'}</td>
-      <td style="text-align:right">${!isCredit ? `₹${amt.toFixed(2)}` : '-'}</td>
-    </tr>`;
-  }).join('');
-  const net = credit - debit;
-
-  return `<!doctype html><html><head><meta charset="utf-8"><style>
-    @page { margin: 14mm; }
-    body { font-family: system-ui, -apple-system, sans-serif; font-size: 12px; color: #111; margin: 0; }
-    .hdr { border-bottom: 2px solid #222; padding-bottom: 8px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: flex-end; }
-    .hdr h2 { margin: 0; font-size: 18px; }
-    .meta { margin-bottom: 12px; font-size: 12px; line-height: 1.5; }
-    table { width: 100%; border-collapse: collapse; margin-top: 8px; }
-    th, td { padding: 6px 4px; border-bottom: 1px solid #ddd; text-align: left; }
-    th { background: #f5f5f5; font-weight: 600; }
-    .sum { margin-top: 14px; text-align: right; font-size: 13px; line-height: 1.6; }
-  </style></head><body>
-    <div class="hdr">
-      <div><h2>${esc(billing?.business_name || 'Tez SmartCRM')}</h2><div>Khata Customer Statement</div></div>
-      <div>Printed: ${esc(new Date().toISOString().slice(0, 10))}</div>
-    </div>
-    <div class="meta">
-      <div><strong>Customer:</strong> ${esc(customer.name || 'Customer')}</div>
-      ${customer.mobile ? `<div><strong>Mobile:</strong> ${esc(customer.mobile)}</div>` : ''}
-    </div>
-    <table>
-      <thead><tr><th>Date</th><th>Type</th><th>Note</th><th style="text-align:right">Credit</th><th style="text-align:right">Debit</th></tr></thead>
-      <tbody>${rows || '<tr><td colspan="5" style="text-align:center;color:#666">No ledger entries</td></tr>'}</tbody>
-    </table>
-    <div class="sum">
-      <div>Total Credit: ₹${credit.toFixed(2)} · Total Debit: ₹${debit.toFixed(2)}</div>
-      <div><strong>Net Balance: ₹${Math.abs(net).toFixed(2)} (${net >= 0 ? 'Advance / Credit' : 'Due'})</strong></div>
-    </div>
-  </body></html>`;
-}
-
 const ALLOWED_WHEN_LOCKED = new Set(['state', 'unlock', 'logout', 'checkUpdate', 'installUpdate']);
 
 async function handleAction(name, args = {}) {
@@ -485,13 +407,19 @@ async function handleAction(name, args = {}) {
     case 'print': {
       if (!shop) throw Error('Sign in first.');
       const proj = shop.projection();
+      const settings = shop.meta('settings', {});
       let html;
       if (args.kind === 'statement') {
         html = buildStatementHtml(args.customer || {}, args.entries || [], proj.billing);
       } else {
         const inv = proj.invoices.find((x) => String(x.id) === String(args.id) || String(x.local_uuid) === String(args.id));
         if (!inv) throw Error('Invoice not found.');
-        html = buildReceiptHtml(inv, proj.billing, args.paper || '80mm');
+        const customer = inv.customer_id
+          ? proj.customers.find((c) => String(c.customer_id) === String(inv.customer_id) || String(c.id) === String(inv.customer_id))
+          : inv.contact_id
+            ? proj.customers.find((c) => String(c.id) === String(inv.contact_id) || String(c.contact_id) === String(inv.contact_id))
+            : null;
+        html = buildReceiptHtml(inv, proj.billing, args.paper || settings.paper || proj.billing?.print_format || '80mm', settings, customer);
       }
       const printWin = new BrowserWindow({ show: false, webPreferences: { sandbox: true } });
       await printWin.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
@@ -616,6 +544,22 @@ async function handleAction(name, args = {}) {
         }
         case 'saveInvoiceSettings': {
           const out = await api('/api/mobile/smartcrm/invoice-settings', { method: 'POST', body: data });
+          await runSync().catch(() => {});
+          return out;
+        }
+        case 'lookupCustomer':
+          return await api(`/api/mobile/smartcrm/customers/lookup?mobile=${encodeURIComponent(String(data.mobile || ''))}`);
+        case 'searchCatalog':
+          return await api(`/api/mobile/smartcrm/items/search?q=${encodeURIComponent(String(data.q || ''))}`);
+        case 'terms':
+          return await api('/api/mobile/smartcrm/items/terms');
+        case 'getInvoice':
+          return await api(`/api/mobile/smartcrm/invoices/${Number(data.id)}`);
+        case 'updateInvoice': {
+          const id = Number(data.id);
+          const body = data.payload ? data.payload : { ...data };
+          if (!data.payload) delete body.id;
+          const out = await api(`/api/mobile/smartcrm/invoices/${id}/update`, { method: 'POST', body });
           await runSync().catch(() => {});
           return out;
         }
